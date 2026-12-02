@@ -1,0 +1,65 @@
+diff --git a/python/sglang/srt/managers/incremental_detokenize.py b/python/sglang/srt/managers/incremental_detokenize.py
+index 1110508..b259ec6 100644
+--- a/python/sglang/srt/managers/incremental_detokenize.py
++++ b/python/sglang/srt/managers/incremental_detokenize.py
+@@ -232,7 +232,11 @@ class DetokenizeState(msgspec.Struct):
+                 # commit (token offsets stay so the next iteration retries
+                 # with more tokens).
+                 printable = find_printable_text(new_text)
+-                self.sent_offset = self.decoded_text_len + len(printable)
++                # A later printable prefix can be shorter than one already sent;
++                # sent_offset must not move back or that text is sent again.
++                self.sent_offset = max(
++                    self.sent_offset, self.decoded_text_len + len(printable)
++                )
+                 return printable[pending:] if pending else printable
+ 
+         # Finished: materialize once, trim the matched stop, emit the tail.
+diff --git a/test/registered/unit/managers/test_incremental_detokenize.py b/test/registered/unit/managers/test_incremental_detokenize.py
+index d4547b3..2fa6fc3 100644
+--- a/test/registered/unit/managers/test_incremental_detokenize.py
++++ b/test/registered/unit/managers/test_incremental_detokenize.py
+@@ -12,6 +12,7 @@ from sglang.srt.managers import multi_tokenizer_mixin
+ from sglang.srt.managers.detokenizer_manager import DetokenizerManager
+ from sglang.srt.managers.incremental_detokenize import (
+     DetokenizeHeader,
++    DetokenizeState,
+     DetokenizeStateTable,
+ )
+ from sglang.srt.managers.io_struct import (
+@@ -320,5 +321,35 @@ class TestDetokenizeState(CustomTestCase):
+             self.assertEqual(out.output_strs, ["8."])
+ 
+ 
++class TestPartialCharacterRows(CustomTestCase):
++    def test_text_sent_before_a_shorter_printable_prefix_is_not_resent(self):
++        """Rows that keep ending mid-character send each character once: the CJK
++        rule sends the ideograph, then the space rule's printable prefix is empty."""
++        header = DetokenizeHeader(
++            prompt_tail_ids=array("q"),
++            skip_special_tokens=True,
++            spaces_between_special_tokens=True,
++            no_stop_trim=False,
++            http_worker_ipc=None,
++        )
++        state = DetokenizeState.from_header(header=header, vocab_size=None)
++
++        sent = [
++            state.step(
++                read_text=text,
++                surr_text="",
++                finished_reason=None,
++                trim_matched_stop=None,
++            )
++            for text in (
++                "\u4f60\ufffd",
++                "\u4f60\U0001f600\ufffd",
++                "\u4f60\U0001f600\U0001f600",
++            )
++        ]
++
++        self.assertEqual(sent, ["\u4f60", "", "\U0001f600\U0001f600"])
++
++
+ if __name__ == "__main__":
+     unittest.main()
